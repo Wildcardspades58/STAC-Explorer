@@ -1,0 +1,208 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>STAC SAR Explorer v4.0</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>🛰️</text></svg>">
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <script src="https://unpkg.com/lucide@latest"></script>
+  <script src="https://unpkg.com/georaster"></script>
+  <script src="https://unpkg.com/georaster-layer-for-leaflet/dist/georaster-layer-for-leaflet.min.js"></script>
+</head>
+<body>
+  <noscript>This application requires JavaScript to browse STAC catalogs and render map layers.</noscript>
+
+  <div id="local-warning" class="warning hidden">
+    <strong>Local file warning:</strong> streaming COGs and STAC JSON often fail from <code>file://</code>. Run with a local web server or GitHub Pages.
+    <button id="local-warning-close" aria-label="Dismiss warning">×</button>
+  </div>
+
+  <header class="app-header">
+    <div class="brand">
+      <div class="brand-icon"><i data-lucide="satellite"></i></div>
+      <div>
+        <h1>STAC SAR Explorer <span class="version">v4.0</span></h1>
+        <p>Provider-agnostic STAC browser for SAR footprints, previews, analytics, and streamable COGs.</p>
+      </div>
+    </div>
+
+    <form id="catalog-form" class="catalog-form">
+      <select id="catalog-preset" aria-label="Catalog preset"></select>
+      <input id="catalog-url" type="url" placeholder="Paste a STAC Catalog, Collection, API root, or Radiant STAC Browser URL" />
+      <button type="submit" class="primary-btn"><i data-lucide="plug-zap"></i> Load</button>
+    </form>
+  </header>
+
+  <main class="workspace">
+    <aside class="sidebar">
+      <nav class="tabs" aria-label="Application panels">
+        <button data-tab="explore" class="active"><i data-lucide="folder-tree"></i> Explore</button>
+        <button data-tab="details"><i data-lucide="info"></i> Details</button>
+        <button data-tab="analytics"><i data-lucide="bar-chart-3"></i> Analytics</button>
+        <button data-tab="settings"><i data-lucide="settings"></i> Settings</button>
+      </nav>
+
+      <section id="tab-explore" class="tab-panel active">
+        <div class="card">
+          <div class="card-header">
+            <h2>Catalog</h2>
+            <span id="catalog-mode" class="pill">Idle</span>
+          </div>
+          <p id="catalog-summary" class="muted">Choose a preset or load a custom STAC URL.</p>
+          <div id="breadcrumbs" class="breadcrumbs"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Navigation</h2>
+            <span id="child-count" class="pill">0 links</span>
+          </div>
+          <div id="node-list" class="list compact"><p class="empty">No catalog loaded yet.</p></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header">
+            <h2>Discovery</h2>
+            <span id="crawl-count" class="pill">0 items</span>
+          </div>
+          <div class="grid two">
+            <label>Limit <input id="crawl-limit" type="number" min="1" max="5000" value="250"></label>
+            <label>Concurrency <input id="crawl-concurrency" type="number" min="1" max="24" value="8"></label>
+          </div>
+          <div class="button-row">
+            <button id="crawl-start" class="primary-btn"><i data-lucide="play"></i> Scan</button>
+            <button id="crawl-stop" class="ghost-btn" disabled><i data-lucide="square"></i> Stop</button>
+          </div>
+          <progress id="crawl-progress" max="100" value="0"></progress>
+          <p id="crawl-status" class="tiny mono">Ready.</p>
+        </div>
+
+        <div class="card grow">
+          <div class="card-header">
+            <h2>Loaded Items</h2>
+            <span id="loaded-count" class="pill">0</span>
+          </div>
+          <input id="item-filter" type="search" placeholder="Filter by target, ID, platform, date..." />
+          <div id="items-list" class="list items"><p class="empty">No footprints loaded yet.</p></div>
+        </div>
+      </section>
+
+      <section id="tab-details" class="tab-panel">
+        <div id="details-empty" class="empty-state">
+          <i data-lucide="mouse-pointer-click"></i>
+          <p>Select a footprint to view metadata and available assets.</p>
+        </div>
+        <div id="details-content" class="hidden">
+          <div class="card accent">
+            <div class="card-header">
+              <h2 id="detail-title">Selected Item</h2>
+              <span id="detail-provider" class="pill">Provider</span>
+            </div>
+            <p id="detail-subtitle" class="muted"></p>
+            <div class="button-row">
+              <button id="fit-selected" class="ghost-btn"><i data-lucide="focus"></i> Fit footprint</button>
+              <button id="copy-item-json" class="ghost-btn"><i data-lucide="copy"></i> Copy item JSON</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Preview</h2>
+              <span id="preview-status" class="pill">None</span>
+            </div>
+            <div class="preview-box"><img id="detail-preview" alt="STAC preview" /></div>
+            <div class="button-row">
+              <button id="preview-overlay" class="ghost-btn"><i data-lucide="image"></i> Overlay preview</button>
+              <button id="preview-clear" class="ghost-btn"><i data-lucide="eraser"></i> Clear preview</button>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <h2>Available Deliverables</h2>
+              <span id="asset-status" class="pill">STAC assets</span>
+            </div>
+            <p id="asset-note" class="tiny muted"></p>
+            <div id="assets-list" class="asset-list"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header"><h2>Metadata</h2></div>
+            <dl id="metadata-grid" class="metadata-grid"></dl>
+          </div>
+        </div>
+      </section>
+
+      <section id="tab-analytics" class="tab-panel">
+        <div class="card">
+          <div class="card-header"><h2>Filters</h2></div>
+          <label>Provider <select id="provider-filter"><option value="ALL">All</option></select></label>
+          <label>Platform <select id="platform-filter"><option value="ALL">All</option></select></label>
+          <label>Min incidence angle <span id="incidence-label" class="mono">Any</span>
+            <input id="incidence-filter" type="range" min="0" max="90" value="0" />
+          </label>
+          <button id="reset-filters" class="ghost-btn"><i data-lucide="rotate-ccw"></i> Reset filters</button>
+        </div>
+        <div class="card chart-card"><h2>Incidence Angle</h2><canvas id="incidence-chart"></canvas></div>
+        <div class="card chart-card"><h2>Providers</h2><canvas id="provider-chart"></canvas></div>
+        <div class="card chart-card"><h2>Platforms</h2><canvas id="platform-chart"></canvas></div>
+      </section>
+
+      <section id="tab-settings" class="tab-panel">
+        <div class="card">
+          <div class="card-header"><h2>Rendering</h2></div>
+          <label>COG display quality
+            <select id="cog-quality">
+              <option value="128">Preview / Fast 128</option>
+              <option value="256" selected>Sharp 256</option>
+              <option value="384">High 384</option>
+              <option value="512">Max Detail 512</option>
+            </select>
+          </label>
+          <label>Raster opacity <span id="raster-opacity-label" class="mono">80%</span>
+            <input id="raster-opacity" type="range" min="5" max="100" value="80" />
+          </label>
+          <label>Preview opacity <span id="preview-opacity-label" class="mono">65%</span>
+            <input id="preview-opacity" type="range" min="5" max="100" value="65" />
+          </label>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Reference URLs</h2></div>
+          <div id="reference-links" class="reference-links"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-header"><h2>Architecture Notes</h2></div>
+          <p class="muted">v4.0 separates provider adapters, STAC traversal, COG streaming, map layers, analytics, and UI state into modules. Add a provider by editing <code>src/config/catalogs.js</code> and optionally adding a provider adapter.</p>
+        </div>
+      </section>
+    </aside>
+
+    <section class="map-shell">
+      <div id="map"></div>
+      <div class="map-toolbar left">
+        <span><i data-lucide="crosshair"></i> <span id="coords">0.00000°, 0.00000°</span></span>
+      </div>
+      <div class="map-toolbar right layer-panel">
+        <div class="layer-title"><i data-lucide="layers"></i> Layers</div>
+        <label><input id="layer-footprints" type="checkbox" checked> Footprints</label>
+        <label><input id="layer-preview" type="checkbox" checked> Preview overlays</label>
+        <label><input id="layer-rasters" type="checkbox" checked> Streamed COGs</label>
+        <div class="button-row slim">
+          <button id="fit-all" title="Fit all layers"><i data-lucide="maximize"></i></button>
+          <button id="clear-rasters" title="Clear streamed rasters"><i data-lucide="file-x"></i></button>
+          <button id="clear-all" title="Clear all loaded data"><i data-lucide="trash-2"></i></button>
+        </div>
+      </div>
+      <div id="toast" class="toast hidden"></div>
+    </section>
+  </main>
+
+  <script type="module" src="./src/app.js"></script>
+</body>
+</html>
